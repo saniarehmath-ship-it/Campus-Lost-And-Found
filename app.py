@@ -1,70 +1,95 @@
-from flask import Flask, render_template, request, redirect, url_for, flash
-import sqlite3
-from pathlib import Path
-from datetime import date
 
-app = Flask(__name__)
-app.secret_key = "change-this-before-deployment"
-DB_PATH = Path(__file__).resolve().parent / "lost_found.db"
+import streamlit as st
+import csv
+import os
 
-def db():
-    con = sqlite3.connect(DB_PATH)
-    con.row_factory = sqlite3.Row
-    return con
+st.set_page_config(
+    page_title="Campus Lost & Found",
+    page_icon="🔎",
+    layout="wide"
+)
 
-def initialize_database():
-    with db() as con:
-        con.execute("""CREATE TABLE IF NOT EXISTS items (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            item_name TEXT NOT NULL, description TEXT NOT NULL,
-            category TEXT NOT NULL, status TEXT NOT NULL,
-            location TEXT NOT NULL, report_date TEXT NOT NULL,
-            contact TEXT NOT NULL)""")
+FILE = "reports.csv"
+FIELDS = ["Type", "Item", "Description", "Location", "Contact", "Status"]
 
-@app.route("/")
-def home():
-    initialize_database()
-    search = request.args.get("search", "").strip()
-    status = request.args.get("status", "").strip()
-    sql = "SELECT * FROM items WHERE 1=1"
-    params = []
+def load_reports():
+    if not os.path.exists(FILE):
+        return []
+    with open(FILE, "r", newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+def save_reports(reports):
+    with open(FILE, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=FIELDS)
+        writer.writeheader()
+        writer.writerows(reports)
+
+st.title("🔎 Campus Lost & Found")
+st.write("A simple platform to reunite students with their lost belongings.")
+
+reports = load_reports()
+
+tab1, tab2 = st.tabs(["📢 Report an Item", "🔍 Find Items"])
+
+with tab1:
+    st.subheader("Submit a Lost or Found Report")
+
+    with st.form("report_form"):
+        item_type = st.selectbox("Report type", ["Lost", "Found"])
+        item = st.text_input("Item name")
+        description = st.text_area("Description")
+        location = st.text_input("Location")
+        contact = st.text_input("Contact information (optional)")
+        submitted = st.form_submit_button("Submit Report")
+
+        if submitted:
+            if item.strip() and location.strip():
+                reports.append({
+                    "Type": item_type,
+                    "Item": item,
+                    "Description": description,
+                    "Location": location,
+                    "Contact": contact,
+                    "Status": "Open"
+                })
+                save_reports(reports)
+                st.success("Your report has been submitted!")
+                st.rerun()
+            else:
+                st.error("Please enter the item name and location.")
+
+with tab2:
+    st.subheader("Browse Campus Reports")
+
+    search = st.text_input("Search for an item")
+    category = st.selectbox("Filter by type", ["All", "Lost", "Found"])
+
+    filtered = reports
+
+    if category != "All":
+        filtered = [r for r in filtered if r["Type"] == category]
+
     if search:
-        sql += " AND (item_name LIKE ? OR description LIKE ? OR location LIKE ?)"
-        term = f"%{search}%"
-        params += [term, term, term]
-    if status in ("Lost", "Found"):
-        sql += " AND status=?"
-        params.append(status)
-    sql += " ORDER BY report_date DESC, id DESC"
-    with db() as con:
-        items = con.execute(sql, params).fetchall()
-        total = con.execute("SELECT COUNT(*) FROM items").fetchone()[0]
-        lost = con.execute("SELECT COUNT(*) FROM items WHERE status='Lost'").fetchone()[0]
-        found = con.execute("SELECT COUNT(*) FROM items WHERE status='Found'").fetchone()[0]
-    return render_template("index.html", items=items, search=search, status=status,
-                           total=total, lost=lost, found=found, today=date.today().isoformat())
+        filtered = [
+            r for r in filtered
+            if search.lower() in (
+                r["Item"] + " " + r["Description"] + " " + r["Location"]
+            ).lower()
+        ]
 
-@app.route("/report", methods=["POST"])
-def report():
-    fields = ["item_name", "description", "category", "status", "location", "report_date", "contact"]
-    values = [request.form.get(k, "").strip() for k in fields]
-    if not all(values) or values[3] not in ("Lost", "Found"):
-        flash("Please complete all fields and choose Lost or Found.", "error")
-        return redirect(url_for("home"))
-    with db() as con:
-        con.execute("""INSERT INTO items
-            (item_name, description, category, status, location, report_date, contact)
-            VALUES (?, ?, ?, ?, ?, ?, ?)""", values)
-    flash("Item report added successfully.", "success")
-    return redirect(url_for("home"))
+    st.metric("Total Reports", len(reports))
 
-@app.route("/delete/<int:item_id>", methods=["POST"])
-def delete(item_id):
-    with db() as con:
-        con.execute("DELETE FROM items WHERE id=?", (item_id,))
-    flash("Report deleted.", "success")
-    return redirect(url_for("home"))
+    if filtered:
+        for report in filtered:
+            with st.container(border=True):
+                st.subheader(report["Item"])
+                st.write("**Type:**", report["Type"])
+                st.write("**Description:**", report["Description"])
+                st.write("**Location:**", report["Location"])
+                st.write("**Status:**", report["Status"])
+                if report["Contact"]:
+                    st.write("**Contact:**", report["Contact"])
+    else:
+        st.info("No matching reports found yet.")
 
-if __name__ == "__main__":
-    initialize_database()
-    app.run(debug=True)
+st.caption("Campus Lost & Found | Student Project")
